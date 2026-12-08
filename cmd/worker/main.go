@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"mini-object-store/internal/storage"
@@ -12,6 +15,13 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		log.Printf("worker: %v", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	workerID := os.Getenv("WORKER_ID")
 	if workerID == "" {
 		workerID = "worker1"
@@ -34,13 +44,17 @@ func main() {
 
 	advertiseURL := os.Getenv("WORKER_ADVERTISE_URL")
 	if advertiseURL == "" {
-		log.Fatal("WORKER_ADVERTISE_URL must be set")
+		return errors.New("WORKER_ADVERTISE_URL must be set")
 	}
 
 	store, err := storage.NewFileStore(dataDir)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
+
+	// SIGTERM is what `docker stop` sends; SIGINT is Ctrl+C.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	server := &http.Server{
 		Addr:              addr,
@@ -53,14 +67,32 @@ func main() {
 
 	client := &http.Client{}
 
-	go worker.RunMembership(
-		context.Background(),
-		client,
-		controllerURL,
-		workerID,
-		advertiseURL,
-	)
+	membershipDone := make(chan struct{})
+	go func() {
+		defer close(membershipDone)
+		worker.RunMembership(ctx, client, controllerURL, workerID, advertiseURL)
+	}()
 
-	log.Printf("worker %s listening on %s", workerID, addr)
-	log.Fatal(server.ListenAndServe())
+	serveErr := make(chan error, 1)
+	go func() {
+		log.Printf("worker %s listening on %s (data %s)", workerID, addr, dataDir)
+		serveErr <- server.ListenAndServe()
+	}()
+
+	select {
+	case err = <-serveErr:
+	case <-ctx.Done():
+		log.Printf("worker %s shutting down", workerID)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err = server.Shutdown(shutdownCtx); err != nil {
+			err = errors.Join(err, server.Close())
+		}
+		cancel()
+	}
+	stop()
+	<-membershipDone
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	}
+	return err
 }
