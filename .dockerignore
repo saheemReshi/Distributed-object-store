@@ -1,0 +1,13 @@
+# Allow only inputs needed by the multi-stage build.
+**
+!Dockerfile
+!go.mod
+!go.sum
+!cmd/
+!cmd/**/*.go
+!internal/
+!internal/**/*.go
+!internal/metadata/schema.sql
+
+# Test source is not needed in the container build.
+**/*_test.go
