@@ -22,8 +22,9 @@ var (
 )
 
 type ChunkInfo struct {
-	ID   string `json:"chunk_id"`
-	Size int64  `json:"size"`
+	ID       string `json:"chunk_id"`
+	Size     int64  `json:"size"`
+	Revision string `json:"revision,omitempty"`
 }
 type chunkLock struct {
 	mu   sync.RWMutex
@@ -96,6 +97,15 @@ func (s *FileStore) lockChunk(id string, write bool) func() {
 // List reports regular, published chunk files. Concurrent deletion can remove an
 // entry during the scan, so this is an inventory view rather than an atomic snapshot.
 func (s *FileStore) List() ([]ChunkInfo, error) {
+	return s.list(false)
+}
+
+// ListWithRevisions includes a file identity and change time for maintenance.
+func (s *FileStore) ListWithRevisions() ([]ChunkInfo, error) {
+	return s.list(true)
+}
+
+func (s *FileStore) list(includeRevision bool) ([]ChunkInfo, error) {
 	entries, err := os.ReadDir(s.rootDir)
 	if err != nil {
 		return nil, fmt.Errorf("list chunks: %w", err)
@@ -131,10 +141,13 @@ func (s *FileStore) List() ([]ChunkInfo, error) {
 			continue
 		}
 
-		chunks = append(chunks, ChunkInfo{
-			ID:   id,
-			Size: info.Size(),
-		})
+		chunk := ChunkInfo{ID: id, Size: info.Size()}
+		if includeRevision {
+			// Changes of the same length must restart the maintenance grace period.
+			stat := info.Sys().(*syscall.Stat_t)
+			chunk.Revision = fmt.Sprintf("%x:%x:%x:%x", stat.Dev, stat.Ino, stat.Ctim.Sec, stat.Ctim.Nsec)
+		}
+		chunks = append(chunks, chunk)
 	}
 
 	return chunks, nil

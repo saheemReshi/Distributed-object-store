@@ -211,7 +211,11 @@ func (h *Handler) listChunks(
 		return
 	}
 
-	chunks, err := h.store.List()
+	list := h.store.List
+	if r.URL.Query().Get("include_revision") == "true" {
+		list = h.store.ListWithRevisions
+	}
+	chunks, err := list()
 	if err != nil {
 		log.Printf("list chunks: %v", err)
 
