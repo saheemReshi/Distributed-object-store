@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -29,21 +31,25 @@ func main() {
 
 // openStore selects the metadata backend. SQLite is the default; the in-memory
 // store must be requested explicitly and is never used as a silent fallback.
-func openStore() (metadata.Store, io.Closer, error) {
+func openStore(requireExisting bool) (metadata.Store, io.Closer, error) {
 	backend := strings.ToLower(strings.TrimSpace(os.Getenv("METADATA_BACKEND")))
 	switch backend {
 	case "", "sqlite":
-		path := os.Getenv("METADATA_DB_PATH")
-		if path == "" {
-			path = defaultMetadataDBPath
+		path := metadataDBPath()
+		open := metadata.OpenSQLiteStore
+		if requireExisting {
+			open = metadata.OpenExistingSQLiteStore
 		}
-		store, err := metadata.OpenSQLiteStore(path)
+		store, err := open(path)
 		if err != nil {
 			return nil, nil, fmt.Errorf("open metadata database (METADATA_DB_PATH=%q): %w", path, err)
 		}
 		log.Printf("metadata: SQLite database %s", path)
 		return store, store, nil
 	case "memory":
+		if requireExisting {
+			return nil, nil, errors.New("requested GC requires the SQLite backend")
+		}
 		log.Printf("metadata: IN-MEMORY store; metadata is lost when the controller exits")
 		return metadata.NewMemoryStore(), nopCloser{}, nil
 	default:
@@ -71,7 +77,15 @@ func run() error {
 		addr = ":8080"
 	}
 
-	metaStore, closer, err := openStore()
+	// SIGTERM is what `docker stop` sends; SIGINT is Ctrl+C.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	request, err := prepareStartupGC()
+	if err != nil {
+		return err
+	}
+	metaStore, closer, err := openStore(request != nil)
 	if err != nil {
 		return err
 	}
@@ -80,10 +94,6 @@ func run() error {
 			log.Printf("close metadata store: %v", err)
 		}
 	}()
-
-	// SIGTERM is what `docker stop` sends; SIGINT is Ctrl+C.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	registry := controller.NewRegistry()
 	workerClient := controller.NewWorkerClient()
@@ -94,43 +104,71 @@ func run() error {
 		workerClient,
 	)
 
-	// Background replication and integrity repair, stopped before the store
-	// is closed.
-	var repair sync.WaitGroup
-	repair.Add(1)
-	go func() {
-		defer repair.Done()
-		objectService.RunRepair(ctx, 15*time.Second)
-	}()
+	// No client operation or repair can begin before requested maintenance.
+	var ready atomic.Bool
+	ready.Store(request == nil)
 
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           controller.NewHandler(registry, objectService),
+		Handler:           withStartupGate(controller.NewHandler(registry, objectService), &ready),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       2 * time.Minute,
 		IdleTimeout:       60 * time.Second,
 	}
 
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
 	serveErr := make(chan error, 1)
 	go func() {
-		log.Printf("controller listening on %s", addr)
-		serveErr <- server.ListenAndServe()
+		log.Printf("controller listening on %s", listener.Addr())
+		serveErr <- server.Serve(listener)
+	}()
+
+	var background sync.WaitGroup
+	background.Add(1)
+	maintenanceErr := make(chan error, 1)
+	go func() {
+		defer background.Done()
+		if request != nil {
+			log.Printf("gc: requested mode=%s path=%s", request.options.Mode, request.path)
+			if _, err := objectService.CollectOrphans(ctx, request.options); err != nil {
+				maintenanceErr <- fmt.Errorf("startup GC failed (request retained): %w", err)
+				return
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if err := request.complete(); err != nil {
+				maintenanceErr <- fmt.Errorf("complete GC request: %w", err)
+				return
+			}
+			ready.Store(true)
+			log.Printf("gc: complete; request removed; object API ready")
+		}
+		objectService.RunRepair(ctx, 15*time.Second)
 	}()
 
 	select {
 	case err = <-serveErr:
-		// Listener failed (for example, port in use).
+		// Serving failed after the listener bound.
+	case err = <-maintenanceErr:
+		// Keep the request and stop rather than open client traffic after failure.
 	case <-ctx.Done():
-		log.Printf("controller shutting down")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		err = shutdownServer(shutdownCtx, server)
-		cancel()
 	}
-	stop() // Also stops repair if the listener failed.
-	repair.Wait()
+	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		err = nil
+	}
+	stop() // Cancel GC timers/RPCs and repair before closing the store.
+	log.Printf("controller shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	shutdownErr := shutdownServer(shutdownCtx, server)
+	cancel()
+	background.Wait()
 
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
 	}
-	return err
+	return errors.Join(err, shutdownErr)
 }

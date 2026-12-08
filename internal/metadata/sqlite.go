@@ -47,6 +47,16 @@ var _ Store = (*SQLiteStore)(nil)
 // already exist or be creatable; errors are returned rather than falling back
 // to another backend.
 func OpenSQLiteStore(path string) (*SQLiteStore, error) {
+	return openSQLiteStore(path, false)
+}
+
+// OpenExistingSQLiteStore opens an initialized store without creating or
+// migrating its schema. Maintenance uses it before trusting absent object IDs.
+func OpenExistingSQLiteStore(path string) (*SQLiteStore, error) {
+	return openSQLiteStore(path, true)
+}
+
+func openSQLiteStore(path string, requireExisting bool) (*SQLiteStore, error) {
 	if path == "" {
 		return nil, errors.New("sqlite: empty database path")
 	}
@@ -54,7 +64,15 @@ func OpenSQLiteStore(path string) (*SQLiteStore, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sqlite: resolve database path %q: %w", path, err)
 	}
-	if err := os.MkdirAll(filepath.Dir(absPath), 0o750); err != nil {
+	if requireExisting {
+		info, err := os.Stat(absPath)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return nil, errors.New("sqlite: expected an existing nonempty database file")
+		}
+	} else if err := os.MkdirAll(filepath.Dir(absPath), 0o750); err != nil {
 		return nil, fmt.Errorf("sqlite: create database directory %q: %w", filepath.Dir(absPath), err)
 	}
 
@@ -62,10 +80,15 @@ func OpenSQLiteStore(path string) (*SQLiteStore, error) {
 	for _, p := range []string{
 		"foreign_keys(1)",
 		"busy_timeout(5000)", // Bounded wait if another process holds a lock.
-		"journal_mode(WAL)",
-		"synchronous(FULL)", // A committed object survives power loss.
+		"synchronous(FULL)",  // A committed object survives power loss.
 	} {
 		pragmas.Add("_pragma", p)
+	}
+
+	if requireExisting {
+		pragmas.Set("mode", "rw")
+	} else {
+		pragmas.Add("_pragma", "journal_mode(WAL)")
 	}
 
 	// Escape the filename separately from driver parameters. A raw '?' would
@@ -88,7 +111,11 @@ func OpenSQLiteStore(path string) (*SQLiteStore, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := s.migrate(ctx); err != nil {
+	initialize := s.migrate
+	if requireExisting {
+		initialize = s.validateExisting
+	}
+	if err := initialize(ctx); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("sqlite: initialize %q: %w", path, err)
 	}
@@ -122,6 +149,32 @@ func (s *SQLiteStore) migrate(ctx context.Context) error {
 		_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", sqliteSchemaVersion))
 		return err
 	})
+}
+
+// validateExisting checks the store before GC can perform ownership lookups.
+func (s *SQLiteStore) validateExisting(ctx context.Context) error {
+	var version int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version != sqliteSchemaVersion {
+		return fmt.Errorf("GC requires initialized metadata schema version %d, got %d", sqliteSchemaVersion, version)
+	}
+	var result string
+	if err := s.db.QueryRowContext(ctx, "PRAGMA quick_check(1)").Scan(&result); err != nil {
+		return err
+	}
+	if result != "ok" {
+		return fmt.Errorf("metadata integrity check: %s", result)
+	}
+	if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&result); err != nil {
+		return err
+	}
+	if result != "wal" {
+		return fmt.Errorf("expected WAL journal mode, got %s", result)
+	}
+	var count int
+	return s.db.QueryRowContext(ctx, "SELECT count(*) FROM objects, chunks, replicas WHERE 0").Scan(&count)
 }
 
 // begin applies the per-operation timeout and reports cancellation before any
