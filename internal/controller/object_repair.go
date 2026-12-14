@@ -181,6 +181,9 @@ func (s *ObjectService) repairChunk(
 				continue
 			}
 			if errors.Is(getErr, ErrChunkCorrupt) {
+				if s.preserveWorkerData {
+					continue // Raft repairs can only add valid chunks.
+				}
 				if err := s.client.DeleteChunk(ctx, w.Address, chunk.ID); err != nil {
 					continue
 				}
@@ -238,6 +241,9 @@ func (s *ObjectService) repairChunk(
 // delayed DELETEs: a future repair may adopt one of these untracked copies.
 // Any failed rollback is reconciled by a later scan (or object deletion).
 func (s *ObjectService) rollbackRepair(targets []replicaTarget) {
+	if s.preserveWorkerData {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, target := range targets {
@@ -250,6 +256,9 @@ func (s *ObjectService) rollbackRepair(targets []replicaTarget) {
 // Called only after two distinct copies have been verified and their locations
 // committed. The object lock prevents deletion/repair from racing this cleanup.
 func (s *ObjectService) removeExtraReplicas(ctx context.Context, chunk metadata.Chunk, keep []string, workers []Worker) {
+	if s.preserveWorkerData {
+		return
+	}
 	for _, w := range workers {
 		if ctx.Err() != nil {
 			return

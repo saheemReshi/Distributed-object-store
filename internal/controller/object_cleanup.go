@@ -15,6 +15,10 @@ type replicaTarget struct {
 // The queue is in memory only; explicit startup GC can reclaim unreferenced
 // published chunks if a controller crash loses these cleanup attempts.
 func (s *ObjectService) cleanup(targets []replicaTarget) {
+	if s.preserveWorkerData {
+		// A timed-out Raft create can already be committed. Its chunks must survive.
+		return
+	}
 	s.cleanupMu.Lock()
 	for _, target := range targets {
 		s.pendingCleanup[target] = struct{}{}

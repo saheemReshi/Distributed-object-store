@@ -46,6 +46,16 @@ func openStore(requireExisting bool) (metadata.Store, io.Closer, error) {
 		}
 		log.Printf("metadata: SQLite database %s", path)
 		return store, store, nil
+	case "raft":
+		if requireExisting {
+			return nil, nil, errors.New("startup GC requires the SQLite backend")
+		}
+		store, err := openRaftStore()
+		if err != nil {
+			return nil, nil, fmt.Errorf("open Raft metadata: %w", err)
+		}
+		log.Printf("metadata: Raft node %s", store.NodeID())
+		return store, store, nil
 	case "memory":
 		if requireExisting {
 			return nil, nil, errors.New("requested GC requires the SQLite backend")
@@ -53,7 +63,7 @@ func openStore(requireExisting bool) (metadata.Store, io.Closer, error) {
 		log.Printf("metadata: IN-MEMORY store; metadata is lost when the controller exits")
 		return metadata.NewMemoryStore(), nopCloser{}, nil
 	default:
-		return nil, nil, fmt.Errorf("unknown METADATA_BACKEND %q (use sqlite or memory)", backend)
+		return nil, nil, fmt.Errorf("unknown METADATA_BACKEND %q (use sqlite, memory, or raft)", backend)
 	}
 }
 
@@ -107,10 +117,16 @@ func run() error {
 	// No client operation or repair can begin before requested maintenance.
 	var ready atomic.Bool
 	ready.Store(request == nil)
+	handler := withStartupGate(controller.NewHandler(registry, objectService), &ready)
+	var replicated *raftController
+	if store, ok := metaStore.(*metadata.RaftStore); ok {
+		replicated = &raftController{ctx: ctx, store: store}
+		handler = replicated
+	}
 
 	server := &http.Server{
 		Addr:              addr,
-		Handler:           withStartupGate(controller.NewHandler(registry, objectService), &ready),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       2 * time.Minute,
 		IdleTimeout:       60 * time.Second,
@@ -131,6 +147,10 @@ func run() error {
 	maintenanceErr := make(chan error, 1)
 	go func() {
 		defer background.Done()
+		if replicated != nil {
+			replicated.watchLeadership()
+			return
+		}
 		if request != nil {
 			log.Printf("gc: requested mode=%s path=%s", request.options.Mode, request.path)
 			if _, err := objectService.CollectOrphans(ctx, request.options); err != nil {
