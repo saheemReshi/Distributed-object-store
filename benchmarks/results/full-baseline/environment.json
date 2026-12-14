@@ -1,0 +1,19 @@
+{
+  "measured_utc": "2026-12-14T13:18:14Z",
+  "profile": "full",
+  "phase": "performance",
+  "repetitions": 5,
+  "backends": [
+    "sqlite",
+    "raft"
+  ],
+  "experiments": [
+    "baseline"
+  ],
+  "git_head": "cba5aa01d795c497bbed18f4602fe7dacd2f2a9a",
+  "git_working_tree": "M cmd/controller/main.go\n M cmd/worker/main.go\n M go.mod\n M go.sum\n M internal/controller/object_cleanup.go\n M internal/controller/object_delete.go\n M internal/controller/object_download.go\n M internal/controller/object_http.go\n M internal/controller/object_repair.go\n M internal/controller/object_service.go\n M internal/metadata/memory.go\n M internal/worker/membership.go\n?? cmd/controller/raft.go\n?? cmd/controller/raft_test.go\n?? compose.raft.yaml\n?? internal/controller/raft_safety_test.go\n?? internal/metadata/raft.go\n?? internal/metadata/raft_fsm.go\n?? internal/metadata/raft_test.go",
+  "platform": "Linux-7.3.6-17-omarchy-x86_64-with-glibc2.44",
+  "cpu_count": 16,
+  "docker_version": "29.10.1",
+  "compose_version": "Docker Compose version 5.8.1"
+}

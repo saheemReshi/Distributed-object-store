@@ -245,6 +245,64 @@ compose.yaml            Five services and five persistent volumes
 Demo.md                 Sequential demonstration commands and expected observations
 ~~~
 
+## Replicated controller deployment
+
+The separate Raft Compose deployment runs three Go controllers and four storage
+workers. HashiCorp Raft commits changes to object metadata with a quorum of
+two controllers. The
+leader handles the object API and schedules repair. The four workers continue
+to keep two copies of each chunk over their existing HTTP API.
+[HashiCorp Raft](https://pkg.go.dev/github.com/hashicorp/raft@v1.8.0)
+
+```bash
+docker compose -f compose.raft.yaml up --build -d --wait
+for port in 8080 8082 8083; do
+    curl -fsS "http://localhost:$port/internal/leader"
+done
+```
+
+Send requests to the controller whose response reports `"is_leader": true`.
+Followers return JSON 503 with leader ID and `Retry-After`. Clients can retry
+reads at the newly elected controller. A connection failure during an upload
+can leave its outcome uncertain, so inspect the object list before repeating it.
+
+The original `compose.yaml` continues to use SQLite. In Raft mode, keep each
+controller's persistent Raft volume. Bootstrapping seeds the fixed three-voter
+configuration only when controller1 starts with an empty store. The cluster
+recovers from one controller failure and needs a quorum to serve metadata.
+
+| Variable | Raft deployment value or purpose |
+| --- | --- |
+| `METADATA_BACKEND` | `raft` |
+| `RAFT_NODE_ID` | Stable controller identity |
+| `RAFT_BIND_ADDR` | Local Raft listen address, default `:9000` |
+| `RAFT_ADVERTISE_ADDR` | Reachable Raft peer address |
+| `RAFT_DATA_DIR` | Durable log and snapshot directory |
+| `RAFT_PEERS` | Three comma-separated `id=host:port` entries |
+| `RAFT_BOOTSTRAP` | Enabled only on the initial designated controller |
+| `CONTROLLER_URLS` | Worker-side list of controller HTTP addresses |
+| `RAFT_CONTROLLER1_PORT`, `RAFT_CONTROLLER2_PORT`, `RAFT_CONTROLLER3_PORT` | Optional host port overrides |
+
+Raft replication covers **metadata**. An upload receives 201 after both workers
+acknowledge each chunk and the leader applies the quorum-committed manifest.
+Reads confirm quorum and wait for committed state to apply. Workers re-register
+and send fresh heartbeats when the leader changes.
+
+Raft mode uses **logical deletion**. DELETE commits a tombstone and retains chunk
+files. Repair can add or adopt valid copies. Physical deletion, rollback
+deletion, stale-copy deletion, and startup GC require worker-side fencing before
+they can be enabled in this deployment. Long-running Raft deployments therefore
+accumulate files from incomplete uploads, deleted objects, and stale placements.
+
+Run the controller failover tests with Docker Compose.
+
+```bash
+OBJECTSTORE_RAFT_E2E=1 go test ./tests -run '^TestRaftCompose$' -v -count=1 -timeout=12m
+```
+
+The performance evaluation measures both deployments under normal and impaired
+TCP links. [Benchmark procedure and charts](benchmarks/README.md)
+
 ## Verification
 
 Development requires Linux and Go 1.27.4 or later. The race detector also

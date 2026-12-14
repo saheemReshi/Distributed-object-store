@@ -16,6 +16,8 @@ tmp/
 # Go build/test artifacts
 *.test
 coverage.out
+__pycache__/
+*.pyc
 
 # Editor files
 .vscode/
