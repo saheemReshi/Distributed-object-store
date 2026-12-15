@@ -55,7 +55,9 @@ through Docker startup.
 
 ## 2. Upload a binary file
 
-Create the demo files, then upload the large one with custom metadata.
+Prepare the demo files, then upload `original.bin` with custom metadata. The
+helper copies the bundled [12 MB sample PDF](demo/files/12mb_sample.pdf) into
+`DEMO_DIR` for step 4.
 
 ~~~bash
 make_demo_files
@@ -114,16 +116,17 @@ cmp "$DEMO_DIR/original.bin" "$DEMO_DIR/download.bin"
 **Expected.** HTTP 200, the original content type and size, matching SHA-256
 values, and no output from cmp.
 
-Now run the boundary-size and concurrent-download demonstrations.
+Now run the sample-file and concurrent-download demonstrations.
 
 ~~~bash
 demo_boundaries
 demo_parallel_downloads
 ~~~
 
-**Expected.** The boundary table shows an empty file with zero chunks, small text
-with one chunk, and an exactly 1 MB file with one chunk. Each downloads unchanged.
-Four simultaneous downloads of the main object also match the original.
+**Expected.** The table shows an empty file with zero chunks, small text and an
+exactly 1 MB file with one chunk each, and the 12 MB PDF with twelve chunks. The
+helper checks each object's content type and compares the downloaded bytes with
+the input. Four simultaneous downloads of the main object also match the original.
 
 ## 5. Read and update metadata and show errors
 
@@ -398,7 +401,7 @@ expect_http 404 "$API/api/v1/objects/$OBJECT_ID"
 
 ## 12. Verify all physical data was removed
 
-Delete the three boundary-test objects, then check every worker.
+Delete the four sample objects from step 4, then check every worker.
 
 ~~~bash
 delete_boundary_objects
@@ -502,10 +505,10 @@ The helper script contains the checks called by this guide. [Bash source](script
 
 | Helper | Purpose |
 | --- | --- |
-| make_demo_files | Create random binary, empty, text, and exact-size input files |
+| make_demo_files | Generate the binary, empty, text, and exact-size inputs and copy the bundled PDF |
 | meta / inventory | Fetch object metadata / one worker's chunk inventory |
 | check_download | Download the main object, compare bytes, and print its SHA-256 |
-| demo_boundaries / demo_parallel_downloads | Verify boundary-size uploads / four simultaneous downloads |
+| demo_boundaries / demo_parallel_downloads | Verify the four sample files / four simultaneous downloads |
 | verify_replicas | Check two distinct placements, actual file hashes, and absence of extra replicas |
 | expect_http | Run a request, print its JSON/status, and verify the expected status. A 204 response must have no body |
 | request_gc | Atomically write the requested mode and timings into the controller volume |

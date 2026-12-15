@@ -82,7 +82,7 @@ verify_replicas() {
 }
 
 make_demo_files() {
-    python3 - "$DEMO_DIR" <<'PY'
+    python3 - "$DEMO_DIR" <<'PY' || return 1
 import os
 import pathlib
 import sys
@@ -92,9 +92,10 @@ root = pathlib.Path(sys.argv[1])
 (root / "small.txt").write_text("Cloud computing demo\n")
 (root / "exact-1mb.bin").write_bytes(os.urandom(1_000_000))
 PY
+    cp -- demo/files/12mb_sample.pdf "$DEMO_DIR/12mb_sample.pdf" || return 1
     ORIGINAL_SHA=$(sha256sum "$DEMO_DIR/original.bin") || return 1
     ORIGINAL_SHA="${ORIGINAL_SHA%% *}"
-    echo "Created: empty, small text, exactly 1 MB, and 2,345,679-byte binary files."
+    echo "Prepared: empty, small text, exactly 1 MB, 2,345,679-byte binary, and 12 MB PDF files."
 }
 
 check_download() {
@@ -109,17 +110,21 @@ demo_boundaries() {
     local name type id size chunks
     : > "$DEMO_DIR/boundary-ids.txt"
     printf '%-15s %10s %8s %s\n' "File" "Bytes" "Chunks" "Download"
-    for name in empty.bin small.txt exact-1mb.bin; do
-        type=application/octet-stream
-        [[ "$name" == small.txt ]] && type=text/plain
+    for name in empty.bin small.txt exact-1mb.bin 12mb_sample.pdf; do
+        case "$name" in
+            *.txt) type=text/plain ;;
+            *.pdf) type=application/pdf ;;
+            *) type=application/octet-stream ;;
+        esac
         curl -fsS -F "file=@$DEMO_DIR/$name;type=$type" \
             "$API/api/v1/objects" -o "$DEMO_DIR/$name.json" || return 1
         id=$(jq -er '.object_id' "$DEMO_DIR/$name.json") || return 1
         printf '%s\n' "$id" >> "$DEMO_DIR/boundary-ids.txt"
         size=$(stat -c %s "$DEMO_DIR/$name") || return 1
         chunks=$(((size + 999999) / 1000000))
-        jq -e --argjson size "$size" --argjson chunks "$chunks" \
-            '.size == $size and .chunk_count == $chunks' "$DEMO_DIR/$name.json" >/dev/null || return 1
+        jq -e --argjson size "$size" --argjson chunks "$chunks" --arg type "$type" \
+            '.size == $size and .chunk_count == $chunks and .content_type == $type' \
+            "$DEMO_DIR/$name.json" >/dev/null || return 1
         curl -fsS "$API/api/v1/objects/$id" -o "$DEMO_DIR/$name.download" || return 1
         cmp "$DEMO_DIR/$name" "$DEMO_DIR/$name.download" || return 1
         printf '%-15s %10s %8s %s\n' "$name" "$size" "$chunks" "identical"
