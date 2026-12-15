@@ -112,6 +112,11 @@ func (m *MemoryStore) PatchCustomMetadata(
 	id string,
 	patch map[string]string,
 ) (Object, error) {
+	return m.patchCustomMetadataAt(ctx, id, patch, time.Time{})
+}
+
+// The replicated store supplies the timestamp from its committed command.
+func (m *MemoryStore) patchCustomMetadataAt(ctx context.Context, id string, patch map[string]string, modifiedAt time.Time) (Object, error) {
 	if err := ctx.Err(); err != nil {
 		return Object{}, err
 	}
@@ -137,7 +142,10 @@ func (m *MemoryStore) PatchCustomMetadata(
 		obj.CustomMetadata[key] = value
 	}
 
-	obj.ModifiedAt = time.Now().UTC()
+	if modifiedAt.IsZero() {
+		modifiedAt = time.Now().UTC()
+	}
+	obj.ModifiedAt = modifiedAt
 	m.objects[id] = obj
 
 	return cloneObject(obj), nil

@@ -78,7 +78,8 @@ func (h *Handler) uploadObject(
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrInsufficientWorkers),
-			errors.Is(err, ErrReplicationFailed):
+			errors.Is(err, ErrReplicationFailed),
+			errors.Is(err, metadata.ErrRaftUnavailable):
 			writeError(w, http.StatusServiceUnavailable,
 				err.Error())
 
@@ -116,9 +117,8 @@ func (h *Handler) downloadObject(
 			writeError(w, http.StatusServiceUnavailable,
 				"object data unavailable or corrupt")
 
-		case errors.Is(err, metadata.ErrObjectDeleting):
-			writeError(w, http.StatusServiceUnavailable,
-				"object deletion in progress")
+		case errors.Is(err, metadata.ErrObjectDeleting), errors.Is(err, metadata.ErrRaftUnavailable):
+			writeError(w, http.StatusServiceUnavailable, err.Error())
 
 		default:
 			log.Printf("download %s: %v", id, err)
@@ -208,6 +208,10 @@ func (h *Handler) listObjects(
 	r *http.Request,
 ) {
 	objects, err := h.objects.ListObjects(r.Context())
+	if errors.Is(err, metadata.ErrRaftUnavailable) {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError,
 			"failed to list objects")
@@ -251,6 +255,9 @@ func (h *Handler) deleteObject(
 		case errors.Is(err, metadata.ErrObjectNotFound):
 			writeError(w, http.StatusNotFound, "object not found")
 
+		case errors.Is(err, metadata.ErrRaftUnavailable):
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+
 		case errors.Is(err, ErrDeletionIncomplete):
 			log.Printf("delete object: %v", err)
 			writeError(w, http.StatusServiceUnavailable,
@@ -270,9 +277,8 @@ func (h *Handler) deleteObject(
 func handleMetadataError(w http.ResponseWriter, err error) {
 	if errors.Is(err, metadata.ErrObjectNotFound) {
 		writeError(w, http.StatusNotFound, "object not found")
-	} else if errors.Is(err, metadata.ErrObjectDeleting) {
-		writeError(w, http.StatusServiceUnavailable,
-			"object deletion in progress")
+	} else if errors.Is(err, metadata.ErrObjectDeleting) || errors.Is(err, metadata.ErrRaftUnavailable) {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
 	} else {
 		log.Printf("metadata: %v", err)
 		writeError(w, http.StatusInternalServerError,

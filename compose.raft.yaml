@@ -1,0 +1,130 @@
+name: mini-object-store-raft
+
+x-controller: &controller
+  build:
+    context: .
+    target: controller
+  image: "${COMPOSE_PROJECT_NAME}-controller"
+  restart: unless-stopped
+  stop_grace_period: 40s
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/internal/leader"]
+    interval: 2s
+    timeout: 3s
+    retries: 10
+
+x-controller-env: &controller-env
+  METADATA_BACKEND: raft
+  RAFT_BIND_ADDR: ":9000"
+  RAFT_DATA_DIR: /data/raft
+  RAFT_PEERS: controller1=controller1-raft:9000,controller2=controller2-raft:9000,controller3=controller3-raft:9000
+
+x-worker: &worker
+  build:
+    context: .
+    target: worker
+  image: "${COMPOSE_PROJECT_NAME}-worker"
+  restart: unless-stopped
+  stop_grace_period: 15s
+  networks:
+    data:
+      interface_name: eth0
+
+x-worker-env: &worker-env
+  CONTROLLER_URLS: http://controller1:8080,http://controller2:8080,http://controller3:8080
+
+services:
+  controller1:
+    <<: *controller
+    environment:
+      <<: *controller-env
+      RAFT_NODE_ID: controller1
+      RAFT_ADVERTISE_ADDR: controller1-raft:9000
+      RAFT_BOOTSTRAP: "true"
+    ports: ["${RAFT_CONTROLLER1_PORT:-8080}:8080"]
+    volumes: ["controller1_data:/data"]
+    networks:
+      data:
+        interface_name: eth0
+        gw_priority: 1
+      control:
+        interface_name: eth1
+        aliases: [controller1-raft]
+
+  controller2:
+    <<: *controller
+    environment:
+      <<: *controller-env
+      RAFT_NODE_ID: controller2
+      RAFT_ADVERTISE_ADDR: controller2-raft:9000
+    ports: ["${RAFT_CONTROLLER2_PORT:-8082}:8080"]
+    volumes: ["controller2_data:/data"]
+    networks:
+      data:
+        interface_name: eth0
+        gw_priority: 1
+      control:
+        interface_name: eth1
+        aliases: [controller2-raft]
+
+  controller3:
+    <<: *controller
+    environment:
+      <<: *controller-env
+      RAFT_NODE_ID: controller3
+      RAFT_ADVERTISE_ADDR: controller3-raft:9000
+    ports: ["${RAFT_CONTROLLER3_PORT:-8083}:8080"]
+    volumes: ["controller3_data:/data"]
+    networks:
+      data:
+        interface_name: eth0
+        gw_priority: 1
+      control:
+        interface_name: eth1
+        aliases: [controller3-raft]
+
+  worker1:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      WORKER_ID: worker1
+      WORKER_ADVERTISE_URL: http://worker1:8081
+    volumes: ["worker1_data:/data"]
+
+  worker2:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      WORKER_ID: worker2
+      WORKER_ADVERTISE_URL: http://worker2:8081
+    volumes: ["worker2_data:/data"]
+
+  worker3:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      WORKER_ID: worker3
+      WORKER_ADVERTISE_URL: http://worker3:8081
+    volumes: ["worker3_data:/data"]
+
+  worker4:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      WORKER_ID: worker4
+      WORKER_ADVERTISE_URL: http://worker4:8081
+    volumes: ["worker4_data:/data"]
+
+networks:
+  data:
+  control:
+    internal: true
+
+volumes:
+  controller1_data:
+  controller2_data:
+  controller3_data:
+  worker1_data:
+  worker2_data:
+  worker3_data:
+  worker4_data:

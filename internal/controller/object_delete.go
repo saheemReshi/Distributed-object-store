@@ -32,6 +32,12 @@ func (s *ObjectService) DeleteObject(
 		return err
 	}
 
+	// Raft tombstones are durable logical deletes. Worker-side fencing is
+	// needed before an old leader can safely resume destructive operations.
+	if s.preserveWorkerData {
+		return nil
+	}
+
 	workers := s.registry.List()
 
 	// Keep the tombstone until every worker in the fixed deployment has

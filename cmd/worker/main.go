@@ -5,8 +5,10 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -42,6 +44,20 @@ func run() error {
 		controllerURL = "http://localhost:8080"
 	}
 
+	controllers := []string{controllerURL}
+	if configured := os.Getenv("CONTROLLER_URLS"); configured != "" {
+		controllers = strings.Split(configured, ",")
+		for i, address := range controllers {
+			address = strings.TrimSpace(address)
+			parsed, err := url.Parse(address)
+			if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") ||
+				parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Path != "" && parsed.Path != "/") {
+				return errors.New("CONTROLLER_URLS must contain comma-separated HTTP base URLs")
+			}
+			controllers[i] = address
+		}
+	}
+
 	advertiseURL := os.Getenv("WORKER_ADVERTISE_URL")
 	if advertiseURL == "" {
 		return errors.New("WORKER_ADVERTISE_URL must be set")
@@ -70,7 +86,7 @@ func run() error {
 	membershipDone := make(chan struct{})
 	go func() {
 		defer close(membershipDone)
-		worker.RunMembership(ctx, client, controllerURL, workerID, advertiseURL)
+		worker.RunMembershipURLs(ctx, client, controllers, workerID, advertiseURL)
 	}()
 
 	serveErr := make(chan error, 1)

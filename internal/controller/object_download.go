@@ -37,6 +37,9 @@ func (s *ObjectService) fetchChunk(
 	// Prefer workers whose heartbeats are current.
 	// Still try unavailable workers afterward: status may be stale.
 	for _, preferHealthy := range []bool{true, false} {
+		if !preferHealthy && s.preserveWorkerData {
+			break // A Raft leader requires a fresh heartbeat in its own term.
+		}
 		for _, workerID := range chunk.Replicas {
 			if err := ctx.Err(); err != nil {
 				return nil, err
